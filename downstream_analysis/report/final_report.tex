@@ -1,0 +1,88 @@
+\documentclass[conference,letterpaper]{IEEEtran}
+\usepackage{graphicx,amsmath,cite}
+\usepackage[hidelinks]{hyperref}
+\title{Forecasting Vessel Positions Five Minutes Ahead\\from Port-Area AIS Observations}
+\author{\IEEEauthorblockN{Taesung Ha}
+\IEEEauthorblockA{DATASCI 507, University of Michigan}}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A port traffic display can continue showing a vessel's last reported position for several minutes after it has moved. This study evaluates three ways to forecast its position five minutes later from irregular Automatic Identification System (AIS) reports. The experiment compares last-position persistence, constant-velocity extrapolation, and a random forest that predicts a correction to the extrapolation. Training, model selection, and testing use successive recording periods around the Los Angeles and Long Beach ports. At speeds of at least one knot, constant velocity had the lowest validation median error. On the December test set, its median error was 324.7~m, compared with 989.9~m for persistence and 386.1~m for the forest. Below one knot, persistence had a median error of 1.5~m. Only 15 of the 79 test forecasts came from the faster group, so a pooled median obscures performance when vessels are moving.
+\end{abstract}
+\begin{IEEEkeywords}
+automatic identification system, position forecasting, random forests, vessel trajectories
+\end{IEEEkeywords}
+
+\section{Introduction}
+At ten knots, a vessel maintaining its speed travels about 1.54~km in five minutes. A vessel waiting alongside a berth may move only a few meters over the same interval. Both can appear on the same port traffic display. A forecast's measured error therefore depends in part on which vessels report often enough to evaluate. This study asks whether the velocity between two recent AIS reports helps predict the error in a five-minute extrapolation from reported speed and course.
+
+Prior studies make different assumptions about the information available at forecast time. Nguyen and Fablet modeled several plausible routes hours ahead by discretizing position and velocity and sampling future paths from a transformer~\cite{trais}. Slaughter \textit{et al.} combined recurrent motion features with auxiliary information and tested the effect of surface currents across three U.S. coastal regions~\cite{rnn}. AISFormer uses frequency-domain attention to distinguish motion patterns over longer time scales~\cite{aisformer}. Forecast protocols also affect reported gains. In experiments on Danish and U.S. Gulf Coast traffic, Raisi and Nazarzehi Had found that sharing vessels across splits and choosing the best of several sampled paths could lower measured error~\cite{protocol}.
+
+The present experiment evaluates one predicted endpoint per method at each forecast origin. All methods see the same origin times, geographic area, and five-minute horizon. An event-time replay demonstrates when a prediction and its subsequent verification become available for display.
+
+\section{Data and Methods}
+\subsection{Forecast origins and reference positions}
+The dataset consists of 35 archived AISStream collection files from September through December 2026. The collector subscribes to position reports in a box spanning $33.60^\circ$ to $33.85^\circ$ N and $118.40^\circ$ to $118.05^\circ$ W. AISStream supplies position messages and metadata~\cite{aisstream}. The analysis uses the provider timestamp as event time. The repository normalizer checks vessel identifiers, coordinates, and timestamps. Within each file and connection, the pipeline groups observations by vessel, removes duplicate event times, and orders the track by time.
+
+A forecast origin at time $t$ requires a usable speed and course and another position for the same track within the preceding 120~s. The target is the east and north displacement in meters from $t$ to $u=t+300$~s. An exact report at $u$ supplies the reference when available. Otherwise the pipeline interpolates between the two reports bracketing $u$, requiring each to fall within 60~s of $u$. Targets outside that tolerance are discarded. The reference at $u$ becomes available for scoring when the later bracketing report arrives on the replay clock. Inputs use only observations through $t$.
+
+\begin{table}[t]
+\caption{Chronological splits after five-minute label matching}
+\label{tab:data}
+\centering
+\begin{tabular}{lrrr}
+\hline
+Recording period (UTC, 2026) & Origins & Vessels & Moving$^{a}$ \\
+\hline
+September--October (training) & 1,399 & 142 & 500 \\
+November (validation) & 146 & 50 & 35 \\
+December 1 (test) & 79 & 34 & 15 \\
+\hline
+\multicolumn{4}{l}{\footnotesize $^{a}$Reported speed at the origin is at least 1 knot.}
+\end{tabular}
+\end{table}
+
+\subsection{Predictors and scoring}
+Let $s$ be speed over ground in knots and $\theta$ course over ground clockwise from north. The reported east and north velocity components in meters per second are
+\begin{equation}
+\mathbf{v}_t=(1852/3600)s\,(\sin\theta,\cos\theta).
+\end{equation}
+Coordinate differences use a local east--north plane centered on the origin. A latitude difference in radians is scaled by Earth's radius, and a longitude difference by the radius times the cosine of the origin latitude. The position change from the preceding observation to the origin gives a second velocity estimate by finite differences.
+
+Persistence predicts zero displacement. Constant velocity predicts $300\mathbf{v}_t$. A two-output random forest~\cite{breiman} learns the residual between the reference displacement and $300\mathbf{v}_t$ on training recordings. Its six inputs are the two reported velocity components, the two finite-difference velocity components, $s$, and elapsed time since the preceding report. The forest uses 100 trees, a minimum of ten training examples per leaf, and seed 507. At inference it adds its estimated residual to the straight-line displacement. A recent change in motion can therefore affect the forecast through disagreement between the velocity estimates.
+
+\section{Results}
+Hugging Face Datasets stores the chronologically assigned examples in training, validation and test splits for the Python experiment (Table~\ref{tab:data}). The evaluation computes the Euclidean distance between forecast and reference in the local plane. The median describes a typical forecast origin and the 90th percentile describes the upper tail. Model selection minimizes median error on moving validation origins ($s\geq1$ knot). On these 35 examples, constant velocity achieved 208.1~m, followed by the forest at 241.5~m and persistence at 1,107.2~m. The replay uses the validation winner. All three methods retained their fitted parameters for the December evaluation.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{heldout_errors.pdf}
+\caption{Five-minute endpoint errors on December 1. A circle marks the median and a triangle marks the 90th percentile for each model. The common logarithmic scale accommodates both meter-scale and kilometer-scale errors.}
+\label{fig:test}
+\end{figure}
+
+Figure~\ref{fig:test} shows how the traffic mix changes the interpretation of performance. Among the 15 moving test origins, constant velocity reduced median error by 67.2\% relative to keeping the last position. Adding the learned correction increased that median from 324.7 to 386.1~m. At the 90th percentile the ordering switched: error reached 987.9~m for constant velocity and 953.7~m for the forest. With just 15 observations, the upper tail is sensitive to a handful of forecasts.
+
+Below one knot, persistence achieved a median of 1.5~m and a 90th percentile of 14.4~m. A small nonzero reported speed can extrapolate farther than the vessel actually travels. These 64 low-speed origins dominate the pooled median. Across both groups persistence had a median of 2.0~m, but its 90th percentile reached 987.9~m. Constant velocity's corresponding values were 2.7 and 358.2~m. A fleet-wide median alone would hide this difference.
+
+\subsection{Replay and interpretation}
+The Streamlit dashboard displays forecasts in event-time order. At the origin it can show the vessel location, forecast endpoint and target time. Once the reference becomes available, it can display the endpoint error. The sequence can be replayed locally or written to DynamoDB for retrieval. Since the dashboard replays an archive, the five-minute lead is measured from the vessel report's event time. End-to-end delivery latency would require a separate measurement.
+
+\section{Limitations and Conclusion}
+Only 79 of 1,430 otherwise eligible December origins had enough future coverage to score (5.5\%). Two targets had an exact timestamp match and the remaining 77 required interpolation. A vessel that turns between the bracketing observations may leave the interpolating segment. The subset with frequent reports may also differ from traffic during longer gaps. All scored test cases came from one recording. Overlapping forecasts from the same vessel and vessels recurring across months limit inference about new days, ports, or vessel populations. Recordings with held-out vessels and more observed turns would allow separate tests of these effects.
+
+Constant velocity achieved the lowest moving-vessel median error on both validation and test recordings. The 324.7~m median on the held-out moving origins and the 1.5~m persistence median below one knot support reporting accuracy by motion state. The fraction of origins that can be verified is equally important when judging accuracy from intermittent AIS reports.
+
+\section*{Acknowledgment}
+OpenAI Codex assisted with the Python implementation, experiment execution, figure preparation, literature searches, and drafting of this report.
+
+\begin{thebibliography}{00}
+\bibitem{trais} D. Nguyen and R. Fablet, \textquotedblleft A transformer network with sparse augmented data representation and cross entropy loss for AIS-based vessel trajectory prediction,\textquotedblright\ \textit{IEEE Access}, vol.~12, pp.~21596--21609, 2024, doi: \href{https://doi.org/10.1109/ACCESS.2024.3349957}{10.1109/ACCESS.2024.3349957}.
+\bibitem{rnn} I. Slaughter, J.~L. Charla, M. Siderius, and J. Lipor, \textquotedblleft Vessel trajectory prediction with recurrent neural networks: An evaluation of datasets, features, and architectures,\textquotedblright\ \textit{J. Ocean Eng. Sci.}, vol.~10, no.~2, pp.~229--238, 2025, doi: \href{https://doi.org/10.1016/j.joes.2024.01.002}{10.1016/j.joes.2024.01.002}.
+\bibitem{aisformer} Q. Yu, X. Yin, X. Geng, S. Chen, and J. Yang, \textquotedblleft AISFormer for long-term vessel trajectory prediction,\textquotedblright\ \textit{Ocean Eng.}, vol.~340, Art.~no.~122098, 2025, doi: \href{https://doi.org/10.1016/j.oceaneng.2025.122098}{10.1016/j.oceaneng.2025.122098}.
+\bibitem{protocol} Z. Raisi and V.~M. Nazarzehi Had, \textquotedblleft Protocol before progress: Leakage-aware evaluation of AIS-based vessel trajectory prediction,\textquotedblright\ \textit{Results Eng.}, vol.~32, Art.~no.~114381, 2026, doi: \href{https://doi.org/10.1016/j.rineng.2026.114381}{10.1016/j.rineng.2026.114381}.
+\bibitem{aisstream} AIS Stream, \textquotedblleft Developer documentation.\textquotedblright\ Accessed: Dec.~10, 2026. [Online]. Available: \url{https://aisstream.io/documentation}
+\bibitem{breiman} L. Breiman, \textquotedblleft Random forests,\textquotedblright\ \textit{Mach. Learn.}, vol.~45, no.~1, pp.~5--32, 2001, doi: \href{https://doi.org/10.1023/A:1010933404324}{10.1023/A:1010933404324}.
+\end{thebibliography}
+\end{document}
